@@ -84,19 +84,30 @@ window.Spark=(()=>{
      }
      pop()
    }
-   function figure(kind,i,x,y,height,angle=0,dir=1,ground=y,fade=1){
+   // Keep each foot attached to the tracked scene. The artwork and its touch
+   // region share one screen-space scale, even when the tracker estimates roll.
+   const world=c.getTransform(),inverse=world.inverse();
+   const zoom=Math.sqrt(Math.abs(world.a*world.d-world.b*world.c));
+   const screen=(x,y)=>world.transformPoint({x,y});
+   function upright(p,s=1){
+     c.save();c.setTransform(zoom*s,0,0,zoom*s,p.x,p.y)
+   }
+   const floorOffset=(x,y)=>ease((y-463)/75)*((opt.floorLift||0)+(opt.floorSlope||0)*(x-464));
+   function figure(kind,i,x,y,height,dir=1,ground=y,fade=1){
      if(height<1)return;const sprite=renderPose(kind,i);if(!sprite)return;
      let click=-9;for(let e of clicks)if(e.kind===kind&&e.time<=t)click=e.time;
      const p=clamp((t-click)/.8),leap=4*p*(1-p);
-     const H=height*size,unit=H/[490,481,610][kind];
-     let foot=y-H*leap*.16;
-     actors.push({kind,x,y:foot-H*.51,r:H*.48});
-     const above=Math.max(0,ground-foot),a=H*(kind===2?.31:.23);
-     at(x,ground);c.globalAlpha*=fade;
+     const H=height*size,unit=H/[490,481,610][kind],offset=floorOffset(x,ground);
+     const foot=screen(x,y-offset),shadow=screen(x,ground-offset);
+     foot.y-=H*zoom*leap*.16;
+     const cx=foot.x,cy=foot.y-H*zoom*.5,centre=inverse.transformPoint({x:cx,y:cy});
+     actors.push({kind,x:centre.x,y:centre.y,r:H*.48,cx,cy,rx:H*zoom*(kind===2?.4:.32),ry:H*zoom*.55});
+     const above=Math.max(0,ground-y+H*leap*.16),a=H*(kind===2?.31:.23);
+     upright(shadow);c.globalAlpha*=fade;
      pool(2,0,a*1.95,a*.35,'#0a0211',.8/(1+above*.05),'multiply');
      pool(1,0,a,a*.15,'#040209',.95/(1+above*.24),'multiply');
      pool(15,0,a*1.9,a*.37,'#ff974c',.12);pop();
-     at(x,foot,unit,angle);c.scale(dir,1);
+     upright(foot,unit);c.scale(dir,1);
      c.globalAlpha*=fade;
      const {layer}=sprite;
      c.drawImage(layer,sprite.x,sprite.y);
@@ -104,7 +115,7 @@ window.Spark=(()=>{
        c.globalCompositeOperation='multiply';c.globalAlpha*=.15;
        c.drawImage(layer,sprite.x,sprite.y)
      }
-     pop()
+     pop();return foot
    }
    const wave=f=>[0,0,1,2,3,4,3,4,3,4,5,2,1,0,0,0,0,7,7,7,7,6,6,6,0,0][Math.floor(f*4.8)%26];
    if(opt.globe){
@@ -135,7 +146,7 @@ window.Spark=(()=>{
 
    function present(x,y,scale,lid){
      if(!images[3].naturalWidth||scale<.015)return;
-     at(x,y,scale);pool(0,0,122,20,'#0a0310',.9,'multiply');
+     upright(screen(x,y),scale);pool(0,0,122,20,'#0a0310',.9,'multiply');
      pool(0,-24,128,85,gold,.15+.38*lid);
      c.drawImage(images[3],75,100,786,735,-75,-140,150,143);
      if(lid>.01){
@@ -227,7 +238,7 @@ window.Spark=(()=>{
      let frameNo=wave(t+.48);
      for(const e of clicks)if(e.kind===1&&t-e.time<2)frameNo=wave(t-e.time+.42);
      pool(sx,ground-110,117,156,gold,.09+.35*retreat);
-     figure(1,frameNo,sx,ground-104*sin(PI*retreat),lerp(253,211,walk)*(1-retreat),0,1,ground,1-retreat);
+     figure(1,frameNo,sx,ground-104*sin(PI*retreat),lerp(253,211,walk)*(1-retreat),1,ground,1-retreat);
      motes(420,445,(t-49.6)/1.95,gold,109,42);
    }
    {
@@ -237,10 +248,11 @@ window.Spark=(()=>{
      let throwTime=t-(t<19?11.6:t<31?23.7:36.4);
      for(const a of clicks)if((a.box==='snowman'||a.index===3||a.kind===2)&&t-a.time<2.5)throwTime=t-a.time;
      const si=throwTime<0||throwTime>2.25?0:throwTime<.58?1:throwTime<.98?2:3;
-     figure(2,si,x,y,h,(air?sin(f*PI)*.08:0),1,ground);
+     const foot=figure(2,si,x,y,h,1,ground);
      const flight=(throwTime-.98)/1.24;
-     if(flight>0&&flight<1){
-       const X=lerp(x-h*.39,355,flight),Y=lerp(y-h*.88,289,flight)-490*flight*(1-flight);
+     if(foot&&flight>0&&flight<1){
+       const start=inverse.transformPoint({x:foot.x-h*size*zoom*.39,y:foot.y-h*size*zoom*.88});
+       const X=lerp(start.x,355,flight),Y=lerp(start.y,289,flight)-490*flight*(1-flight);
        dot(X,Y,10,(()=>{let g=c.createRadialGradient(X-3,Y-3,0,X,Y,11);g.addColorStop(0,'#fff');g.addColorStop(1,'#87a7c1');return g})())
      }
      motes(355,289,(flight-1)*1.8,ice,69,46)
@@ -257,13 +269,13 @@ window.Spark=(()=>{
      for(let a of clicks)if(a.kind===1&&t-a.time<2)index=wave(t-a.time+.3);
      const sx=420+58*q(59.6,61.75);
      pool(sx,ground-133,137,176,gold,.13+.34*(1-k));
-     figure(1,index,sx,ground-32*sin(PI*k),k*(167+94*q(59.6,61.75)),0,1,ground,k)
+     figure(1,index,sx,ground-32*sin(PI*k),k*(167+94*q(59.6,61.75)),1,ground,k)
    }
-   figure(0,t<3.35?7:ef,ex,ey,eh,0,lift>0&&dx<0?-1:1,floor);
+   figure(0,t<3.35?7:ef,ex,ey,eh,lift>0&&dx<0?-1:1,floor);
    if(t>76){
      for(let i=0;i<16;i++)motes(110+rnd(i+6)*750,75+rnd(i+15)*186,(t-76-i*.79)/1.95,[gold,mint,rose][i%3],104,56);
      if(t<83){
-       at(480,195);c.globalAlpha=ease((t-76)/1.4)*(1-q(82,83));
+       upright(screen(480,195));c.globalAlpha=ease((t-76)/1.4)*(1-q(82,83));
        pool(0,0,335,111,'#071022',.93,'multiply');
        c.font='italic bold 57px Georgia';c.textAlign='center';c.shadowColor='#321907';c.shadowBlur=9;c.fillStyle='#ffead1';c.fillText('Merry Christmas',0,10);
        c.font='600 15px Arial';c.fillStyle=warm;c.fillText('I N T A L E T   P V T   L T D',0,45);pop()

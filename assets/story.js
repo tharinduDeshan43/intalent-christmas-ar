@@ -80,6 +80,8 @@ async function camera(){
 }
 bind('live',camera);
 const picks=[];
+let floorLift=0;
+id('size').oninput=()=>txt('sizePct',Math.round(+id('size').value*100)+'%');
 let moving=null;
 function reframe(){
  mode='frame';moving=null;picks.length=0;held=problem=false;loss=0;
@@ -93,7 +95,8 @@ bind('align',reframe);bind('retake',reframe);
 function validPair(){
  if(picks.length!==2)return false;
  const [a,b]=picks;
- return Math.hypot(b.x-a.x,b.y-a.y)>=Math.min(frame.width,frame.height)*.16
+ return b.x-a.x>=Math.min(frame.width,frame.height)*.16 &&
+        Math.abs(b.y-a.y)<(b.x-a.x)*.93
 }
 function drawPins(){
  if(mode!=='placing')return;
@@ -118,7 +121,7 @@ function updatePins(){
  const n=picks.length;
  hide('freeze',true);hide('retake',false);hide('undo',!n);hide('confirm',n!==2);
  id('confirm').disabled=!validPair();
- txt('direction',!n?'1 / 2 · Tap the centre of the wreath.':n===1?'2 / 2 · Tap the box snowman’s face.':validPair()?'Drag either point to adjust. Tap Start AR when ready.':'Points too close. Drag them apart or tap Undo.');
+ txt('direction',!n?'1 / 2 · Tap the centre of the wreath.':n===1?'2 / 2 · Tap the box snowman’s face.':validPair()?'Drag either point to adjust. Tap Start AR when ready.':picks[1].x<=picks[0].x?'Put point 1 on the left and point 2 on the right.':'Points too close or too steep. Move point 2 farther right.');
  drawPins()
 }
 bind('freeze',()=>{
@@ -133,8 +136,13 @@ bind('confirm',()=>{
  if(mode!=='placing'||moving||!validPair())return;
  const [first,second]=picks;
  const dx=second.x-first.x,dy=second.y-first.y;
- const a=(621*dx+166*dy)/(621**2+166**2),b=(621*dy-166*dx)/(621**2+166**2);
- base=pose=new DOMMatrix([a,b,-b,a,first.x-a*153+b*237,first.y-b*153-a*237]);
+ // Pin both decorations without treating their height difference as camera roll.
+ const scale=dx/621,slope=(dy-166*scale)/621;
+ base=pose=new DOMMatrix([scale,slope,0,scale,first.x-scale*153,first.y-slope*153-scale*237]);
+ // Keep feet clear of the playback bar. Compute once so panning never slides the cast.
+ const bounds=room.getBoundingClientRect();
+ const safeY=frame.height*Math.min(.96,(innerHeight-bounds.top-52)/bounds.height);
+ floorLift=Math.max(0,(base.transformPoint({x:464,y:606}).y-safeY)/scale);
  referenceWidth=frame.width;stable=0;held=false;problem=true;loss=0;
  try{lock=new RoomLock(frame,base)}catch{lock=null}
  lastTrack=0;paused=false;helpUntil=performance.now()+1700;play();chime(12);chime(19,.14)
@@ -142,8 +150,21 @@ bind('confirm',()=>{
 function interact(x,y){
  if(live&&(problem||held))return;
  if(time>=90){reset();return}
- const box=Spark.boxAt(x,y,time,clicks);
- let index=box==='gift'||box==='lid'?5:Spark.act(time),[a,b]=Spark.targets[index],actor=actors.find(z=>Math.hypot(z.x-x,z.y-y)<z.r);
+ let box=Spark.boxAt(x,y,time,clicks);
+ const tap=pose.transformPoint({x,y});
+ // The parcel faces the viewer too. Map taps through its vertical screen axes.
+ if(time>=50&&time<65){
+  const origin=pose.transformPoint({x:420,y:559}),z=Math.sqrt(Math.abs(pose.a*pose.d-pose.b*pose.c));
+  const parcel=Spark.boxAt(420+(tap.x-origin.x)/z,559+(tap.y-origin.y)/z,time,clicks);
+  if(parcel==='gift'||parcel==='lid')box=parcel;
+  else if(box==='gift'||box==='lid')box='';
+ }
+ const index=box==='gift'||box==='lid'?5:Spark.act(time),[a,b]=Spark.targets[index];
+ let actor,nearest=1;
+ for(const z of actors){
+  const dist=Math.hypot((tap.x-z.cx)/z.rx,(tap.y-z.cy)/z.ry);
+  if(dist<=nearest){actor=z;nearest=dist}
+ }
  let ok=box==='gift'||box==='lid'||(box==='snowman'&&index===3)||Math.hypot(x-a,y-b)<[66,80,80,85,87,99,140,109][index];
  if(ok&&!hits.includes(index))hits.push(index);
  clicks.push({index:ok?index:-1,kind:actor?.kind??(box==='snowman'?2:box==='gift'?1:undefined),box,x,y,time});
@@ -274,13 +295,27 @@ function loop(now){
  ctx.drawImage(frame,0,0);
  if(live&&problem){actors=[];return}
  ctx.save();ctx.setTransform(pose);
- actors=Spark.draw(ctx,time,{brand:$('header img'),ambient:live?ambient:.38,hits,clicks,hints:time<90,size:+id('size').value,snow:+id('snow').value});ctx.restore();
+ actors=Spark.draw(ctx,time,{brand:$('header img'),ambient:live?ambient:.38,hits,clicks,hints:time<90,size:+id('size').value,snow:+id('snow').value,
+   floorLift:live?floorLift:0,floorSlope:live?base.b/base.a:0});ctx.restore();
  if(time<5.65||time>83){
    const rect=room.getBoundingClientRect(),bottom=id('mode').getBoundingClientRect().bottom;
    const margin=innerHeight<=540&&innerWidth>innerHeight?id('status').getBoundingClientRect().bottom:bottom;
    const u=Math.min(room.width/720,room.height/506);
    const pad=(margin+5-rect.top)*room.height/rect.height-Math.max(64*u,room.height*.145)+25*u;
-   ctx.save();ctx.translate(0,Math.max(0,pad));Spark.credits(ctx,time,$('header img'));ctx.restore()
+   const top=(margin-rect.top)*room.height/rect.height;
+   const compact=time<5.65&&(live||+id('size').value>1.3);
+   ctx.save();
+   if(compact){
+    // The persistent header already carries the logo. Leave faces unobstructed.
+    ctx.translate(room.width/2,Math.max(18*u,top+18*u));ctx.scale(u,u);
+    ctx.globalAlpha=Math.min(1,time*3,Math.max(0,5.6-time)*2);
+    ctx.fillStyle='#042236ed';ctx.beginPath();ctx.roundRect(-152,-16,304,32,16);ctx.fill();
+    ctx.textAlign='center';ctx.font='bold 19px Georgia';ctx.fillStyle='#ffe1a1';
+    ctx.fillText('InTalent IT Team presents',0,6,282)
+   }else{
+    ctx.translate(0,Math.max(0,pad));Spark.credits(ctx,time,$('header img'))
+   }
+   ctx.restore()
  }
 }
 id('arcade').addEventListener('close',()=>{
