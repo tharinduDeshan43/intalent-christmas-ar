@@ -2,7 +2,7 @@
 const $=q=>document.querySelector(q),id=s=>$('#'+s),bind=(s,fn)=>id(s).onclick=fn,txt=(s,v)=>id(s).textContent=v,hide=(s,b)=>id(s).hidden=b;
 const room=id('room'),ctx=room.getContext('2d'),photo=new Image(),cover=id('cover').getContext('2d'),video=$('video');
 const make=()=>document.createElement('canvas'),frame=make(),temp=make(),fc=frame.getContext('2d'),tc=temp.getContext('2d');
-let mode='home',live=false,held=false,problem=false,stream,lock,serial=0,first,base,pose,actors=[],time=0,hits=[],clicks=[],paused=false,prev=0,lastTrack=0,loss=0,audio,sound=false,lastBeat=-1,helpUntil=0;
+let mode='home',live=false,held=false,problem=false,stream,lock,serial=0,base,pose,actors=[],time=0,hits=[],clicks=[],paused=false,prev=0,lastTrack=0,loss=0,audio,sound=false,lastBeat=-1,helpUntil=0;
 
 const en=['Tap the wreath to guide the elf','Light the left tree','Light the right tree','Wake the box snowman','Bounce on the red baubles','Open Santa’s present','Light the tree on the wall','Tap for fireworks'];
 
@@ -79,62 +79,66 @@ async function camera(){
  }catch(e){if(n===serial)fail(true)}
 }
 bind('live',camera);
+const picks=[];
+let moving=null;
 function reframe(){
- mode='frame';first=null;held=problem=false;loss=0;hide('controls',true);hide('settings',true);hide('setup',false);hide('quick',true);
- hide('target',true);hide('freeze',false);hide('retake',true);txt('mode','');
- txt('direction','Stand in the circle. Turn sideways and fit the wreath and box snowman in view.');
- txt('freeze','Set view');resize(video.videoWidth,video.videoHeight)
+ mode='frame';moving=null;picks.length=0;held=problem=false;loss=0;
+ hide('controls',true);hide('settings',true);hide('setup',false);
+ for(const s of ['undo','retake','confirm'])hide(s,true);
+ hide('freeze',false);txt('mode','');
+ txt('direction','Turn sideways. Fit the wreath and box snowman in view.');
+ resize(video.videoWidth,video.videoHeight)
 }
 bind('align',reframe);bind('retake',reframe);
-function suggested(second){
- const k=Math.min(frame.width/960,frame.height/723);
- const x=(frame.width-960*k)/2+153*k,y=(frame.height-723*k)/2+237*k;
- if(!second)return {x,y};
- let s=Math.min(k,(frame.width*.965-first.x)/621,(frame.height*.95-first.y)/166);
- return {x:first.x+621*s,y:first.y+166*s}
+function validPair(){
+ if(picks.length!==2)return false;
+ const [a,b]=picks;
+ return Math.hypot(b.x-a.x,b.y-a.y)>=Math.min(frame.width,frame.height)*.16
 }
-function guide(second){
+function drawPins(){
+ if(mode!=='placing')return;
  ctx.drawImage(frame,0,0);
- const k=room.width/Math.max(1,room.getBoundingClientRect().width),p=suggested(second);
- if(first)mark(first.x,first.y);
- ctx.save();ctx.translate(p.x,p.y);ctx.scale(k,k);
- ctx.beginPath();ctx.arc(0,0,26,0,2*Math.PI);
- ctx.lineWidth=5;ctx.strokeStyle='#012535c9';ctx.stroke();
- ctx.lineWidth=2.5;ctx.strokeStyle='#ffe183';ctx.stroke();
- ctx.fillStyle='#ffe183';ctx.beginPath();ctx.arc(-19,-19,11,0,2*Math.PI);ctx.fill();
- ctx.font='bold 14px Arial';ctx.textAlign='center';ctx.fillStyle='#03283b';ctx.fillText(second?'2':'1',-19,-14);ctx.restore()
+ const k=room.width/Math.max(1,room.getBoundingClientRect().width);
+ ctx.save();ctx.scale(k,k);
+ if(picks.length===2){
+  ctx.strokeStyle=validPair()?'#fff1ba':'#ff9b80';ctx.lineWidth=2;ctx.setLineDash([5,6]);
+  ctx.beginPath();ctx.moveTo(picks[0].x/k,picks[0].y/k);ctx.lineTo(picks[1].x/k,picks[1].y/k);ctx.stroke();ctx.setLineDash([])
+ }
+ picks.forEach(({x,y},i)=>{
+  ctx.save();ctx.translate(x/k,y/k);let tint=i?'#98f1ff':'#ffe29b';
+  ctx.beginPath();ctx.arc(0,0,18,0,Math.PI*2);ctx.lineWidth=5;ctx.strokeStyle='#042538';ctx.stroke();
+  ctx.lineWidth=2.5;ctx.strokeStyle=tint;ctx.stroke();ctx.fillStyle=tint;
+  ctx.beginPath();ctx.arc(0,0,3.5,0,Math.PI*2);ctx.fill();
+  ctx.translate(x/k<32?15:-15,y/k<34?16:-16);
+  ctx.beginPath();ctx.arc(0,0,12,0,Math.PI*2);ctx.fill();ctx.fillStyle='#042538';
+  ctx.font='bold 15px Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(i+1,0,1);ctx.restore()
+ });ctx.restore()
 }
-function prompt(second){
- mode=second?'second':'first';hide('target',false);hide('freeze',true);hide('retake',false);txt('retake','Retake');
- hide('quick',false);id('target').ariaLabel=second?'Use suggested snowman position':'Use suggested wreath position';
- id('target').style.backgroundPosition=second?'-492px -245px':'-78px -134px';
- txt('direction',second?'2 / 2   Tap the snowman’s face or use Start now.':'1 / 2   Tap the wreath or use Start now for a quick fit.');
- guide(second)
+function updatePins(){
+ const n=picks.length;
+ hide('freeze',true);hide('retake',false);hide('undo',!n);hide('confirm',n!==2);
+ id('confirm').disabled=!validPair();
+ txt('direction',!n?'1 / 2 · Tap the centre of the wreath.':n===1?'2 / 2 · Tap the box snowman’s face.':validPair()?'Drag either point to adjust. Tap Start AR when ready.':'Points too close. Drag them apart or tap Undo.');
+ drawPins()
 }
-bind('freeze',()=>{if(!video.videoWidth||video.readyState<2){txt('direction','Waiting for the camera. Try Set view again.');return}first=null;fc.drawImage(video,0,0,frame.width,frame.height);prompt(false)});
-bind('quick',quickStart);
-bind('target',()=>{const p=suggested(mode==='second');selectSpot(p.x,p.y)});
-function quickStart(){
- if(mode!=='first'&&mode!=='second')return;
- if(!first||first.x>frame.width*.58||first.y>frame.height*.74)first=suggested(false);
- const p=suggested(true);align(p.x,p.y,true)
-}
-function mark(x,y){ctx.strokeStyle='#ffe285';ctx.lineWidth=4;ctx.beginPath();ctx.arc(x,y,21,0,Math.PI*2);ctx.stroke();ctx.fillStyle='white';ctx.fillRect(x-4,y-4,8,8)}
-function align(x,y,quick=false){
- let dx=x-first.x,dy=y-first.y,a=(621*dx+166*dy)/(621**2+166**2),b=(621*dy-166*dx)/(621**2+166**2);
- if(!quick&&Math.hypot(dx,dy)<Math.min(frame.width,frame.height)*.16){
- guide(true);mark(x,y);txt('direction','Too close. Tap the snowman or choose Start now.');return}
+bind('freeze',()=>{
+ if(mode!=='frame')return;
+ if(!video.videoWidth||video.readyState<2){txt('direction','Waiting for the camera. Tap Set view again.');return}
+ resize(video.videoWidth,video.videoHeight);
+ fc.drawImage(video,0,0,frame.width,frame.height);mode='placing';updatePins()
+});
+bind('undo',()=>{if(mode==='placing'){moving=null;picks.pop();updatePins()}});
+addEventListener('resize',drawPins);
+bind('confirm',()=>{
+ if(mode!=='placing'||moving||!validPair())return;
+ const [first,second]=picks;
+ const dx=second.x-first.x,dy=second.y-first.y;
+ const a=(621*dx+166*dy)/(621**2+166**2),b=(621*dy-166*dx)/(621**2+166**2);
  base=pose=new DOMMatrix([a,b,-b,a,first.x-a*153+b*237,first.y-b*153-a*237]);
  referenceWidth=frame.width;stable=0;held=false;problem=true;loss=0;
  try{lock=new RoomLock(frame,base)}catch{lock=null}
  lastTrack=0;paused=false;helpUntil=performance.now()+1700;play();chime(12);chime(19,.14)
-}
-function selectSpot(x,y){
- if(mode==='first'){
-   if(x>.64*frame.width){first=suggested(false);align(x,y);if(mode==='first')prompt(true);return}
-   first={x,y};prompt(true);chime(12)
- }else if(mode==='second')align(x,y)
-}
+});
 function interact(x,y){
  if(live&&(problem||held))return;
  if(time>=90){reset();return}
@@ -147,11 +151,37 @@ function interact(x,y){
  if(paused)paused=false;chime(ok||box?12:7);if(ok||box){chime(16,.1);chime(19,.24)}
  update()
 }
-function tapRoom(e){
- let r=room.getBoundingClientRect(),x=(e.clientX-r.left)*room.width/r.width,y=(e.clientY-r.top)*room.height/r.height;
- if(mode==='first'||mode==='second')selectSpot(x,y);
- else if(mode==='play'&&id('settings').hidden){let p=pose.inverse().transformPoint({x,y});interact(p.x,p.y)}
+function point(e){
+ const r=room.getBoundingClientRect();
+ const x=(e.clientX-r.left)*room.width/r.width,y=(e.clientY-r.top)*room.height/r.height;
+ return {x:Math.max(0,Math.min(room.width,x)),y:Math.max(0,Math.min(room.height,y))}
 }
+function tapRoom(e){
+ const {x,y}=point(e);
+ if(mode==='placing'){
+  const k=room.width/room.getBoundingClientRect().width;
+  let index=-1,limit=26*k;
+  picks.forEach((p,i)=>{const d=Math.hypot(x-p.x,y-p.y);if(d<limit){index=i;limit=d}});
+  if(index<0){
+   if(picks.length===2)return;
+   index=picks.length;picks.push({x,y});chime(index?19:12);updatePins()
+  }
+  if(e.type==='pointerdown'){
+   const p=picks[index];moving={id:e.pointerId,index,dx:p.x-x,dy:p.y-y};
+   room.setPointerCapture(e.pointerId)
+  }
+ }else if(mode==='play'&&id('settings').hidden){let p=pose.inverse().transformPoint({x,y});interact(p.x,p.y)}
+}
+room.onpointermove=e=>{
+ if(mode!=='placing'||moving?.id!==e.pointerId)return;
+ const p=point(e);
+ picks[moving.index]={x:Math.max(0,Math.min(room.width,p.x+moving.dx)),y:Math.max(0,Math.min(room.height,p.y+moving.dy))};
+ drawPins()
+};
+room.onpointerup=room.onpointercancel=room.onlostpointercapture=e=>{
+ if(moving?.id!==e.pointerId)return;
+ moving=null;if(mode==='placing')updatePins()
+};
 let lastTouch=-Infinity;
 room.onpointerdown=e=>{if(e.isPrimary===false||e.button!==0)return;lastTouch=performance.now();tapRoom(e)};
 room.onclick=e=>{if(performance.now()-lastTouch>700)tapRoom(e)};
