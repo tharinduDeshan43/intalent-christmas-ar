@@ -80,11 +80,39 @@ async function camera(){
 }
 bind('live',camera);
 const picks=[];
-let floorLift=0;
+let floorLift=0,viewTurn=0,capturedPortrait=false;
+// A portrait-locked phone can send sideways frames. Use the same transform
+// for the frozen reference, the selected points and every tracking frame.
+function drawOriented(context,source,turn){
+ const w=context.canvas.width,h=context.canvas.height;
+ if(!turn){context.drawImage(source,0,0,w,h);return}
+ context.save();
+ context.translate(w/2,h/2);
+ context.rotate(turn*Math.PI/2);
+ if(turn%2)context.drawImage(source,-h/2,-w/2,h,w);
+ else context.drawImage(source,-w/2,-h/2,w,h);
+ context.restore()
+}
+function orientSelection(){
+ if(picks.length!==2)return;
+ const [a,b]=picks,dx=b.x-a.x,dy=b.y-a.y;
+ if(Math.abs(dy)<=Math.abs(dx)||Math.hypot(dx,dy)<Math.min(frame.width,frame.height)*.16)return;
+ const turn=dy>0?-1:1;
+ const old=make();old.width=frame.width;old.height=frame.height;
+ old.getContext('2d').drawImage(frame,0,0);
+ resize(old.height,old.width);
+ drawOriented(fc,old,turn);
+ for(const p of picks){
+  const u=p.x/old.width,v=p.y/old.height;
+  p.x=frame.width*(turn<0?v:1-v);
+  p.y=frame.height*(turn<0?1-u:u);
+ }
+ viewTurn=(viewTurn+turn+4)%4;
+}
 id('size').oninput=()=>txt('sizePct',Math.round(+id('size').value*100)+'%');
 let moving=null;
 function reframe(){
- mode='frame';moving=null;picks.length=0;held=problem=false;loss=0;
+ mode='frame';moving=null;viewTurn=0;picks.length=0;held=problem=false;loss=0;
  hide('controls',true);hide('settings',true);hide('setup',false);
  for(const s of ['undo','retake','confirm'])hide(s,true);
  hide('freeze',false);txt('mode','');
@@ -95,8 +123,7 @@ bind('align',reframe);bind('retake',reframe);
 function validPair(){
  if(picks.length!==2)return false;
  const [a,b]=picks;
- return b.x-a.x>=Math.min(frame.width,frame.height)*.16 &&
-        Math.abs(b.y-a.y)<(b.x-a.x)*.93
+ return b.x>a.x && Math.hypot(b.x-a.x,b.y-a.y)>=Math.min(frame.width,frame.height)*.16
 }
 function drawPins(){
  if(mode!=='placing')return;
@@ -121,13 +148,14 @@ function updatePins(){
  const n=picks.length;
  hide('freeze',true);hide('retake',false);hide('undo',!n);hide('confirm',n!==2);
  id('confirm').disabled=!validPair();
- txt('direction',!n?'1 / 2 · Tap the centre of the wreath.':n===1?'2 / 2 · Tap the box snowman’s face.':validPair()?'Drag either point to adjust. Tap Start AR when ready.':picks[1].x<=picks[0].x?'Put point 1 on the left and point 2 on the right.':'Points too close or too steep. Move point 2 farther right.');
+ txt('direction',!n?'1 / 2 · Tap the centre of the wreath.':n===1?'2 / 2 · Tap the box snowman’s face.':validPair()?(viewTurn?'View rotated. Check both points and tap Start AR.':'Drag either point to adjust. Tap Start AR when ready.'):picks[1].x<=picks[0].x?'Check the order. Tap the wreath first, then the snowman.':'Points too close. Drag them farther apart.');
  drawPins()
 }
 bind('freeze',()=>{
  if(mode!=='frame')return;
  if(!video.videoWidth||video.readyState<2){txt('direction','Waiting for the camera. Tap Set view again.');return}
  resize(video.videoWidth,video.videoHeight);
+ capturedPortrait=video.videoHeight>video.videoWidth;
  fc.drawImage(video,0,0,frame.width,frame.height);mode='placing';updatePins()
 });
 bind('undo',()=>{if(mode==='placing'){moving=null;picks.pop();updatePins()}});
@@ -185,7 +213,9 @@ function tapRoom(e){
   picks.forEach((p,i)=>{const d=Math.hypot(x-p.x,y-p.y);if(d<limit){index=i;limit=d}});
   if(index<0){
    if(picks.length===2)return;
-   index=picks.length;picks.push({x,y});chime(index?19:12);updatePins()
+   index=picks.length;picks.push({x,y});chime(index?19:12);
+   if(e.type!=='pointerdown')orientSelection();
+   updatePins()
   }
   if(e.type==='pointerdown'){
    const p=picks[index];moving={id:e.pointerId,index,dx:p.x-x,dy:p.y-y};
@@ -201,7 +231,7 @@ room.onpointermove=e=>{
 };
 room.onpointerup=room.onpointercancel=room.onlostpointercapture=e=>{
  if(moving?.id!==e.pointerId)return;
- moving=null;if(mode==='placing')updatePins()
+ moving=null;if(mode==='placing'){orientSelection();updatePins()}
 };
 let lastTouch=-Infinity;
 room.onpointerdown=e=>{if(e.isPrimary===false||e.button!==0)return;lastTouch=performance.now();tapRoom(e)};
@@ -234,10 +264,13 @@ function follow(now){
  if(video.readyState<2||!video.videoWidth||video.paused){problem=true;stable=0;return}
  if(now-lastTrack<(loss>1?78:30))return;
  lastTrack=now;
- if(Math.abs(video.videoWidth/video.videoHeight-frame.width/frame.height)>.02){
-   resize(video.videoWidth,video.videoHeight);problem=true;stable=0
+ const vw=video.videoWidth,vh=video.videoHeight;
+ const turn=capturedPortrait&&vw>vh&&viewTurn%2?0:viewTurn;
+ const w=turn%2?vh:vw,h=turn%2?vw:vh;
+ if(Math.abs(w/h-frame.width/frame.height)>.02){
+   resize(w,h);problem=true;stable=0
  }
- tc.drawImage(video,0,0,temp.width,temp.height);
+ drawOriented(tc,video,turn);
  // Use the current frame even when the overlay is suppressed.
  fc.drawImage(temp,0,0);
  let m;try{m=lock?.follow(temp)}catch{m=null}
